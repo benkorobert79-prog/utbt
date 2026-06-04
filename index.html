@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Tokaji Bringatúra - Digitális Pecsételő</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <style>
+        #map { height: 450px; width: 100%; border-radius: 0.75rem; z-index: 1; }
+        input:focus, button:focus { outline: none; }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans min-h-screen flex flex-col select-none">
+
+    <header class="bg-emerald-600 text-white p-4 shadow-md flex justify-between items-center sticky top-0 z-50">
+        <h1 class="text-xl font-bold flex items-center gap-2">🚴‍♂️ Tokaji Bringatúra</h1>
+        <div id="user-status" class="text-xs bg-emerald-700 px-3 py-1.5 rounded-lg font-medium hidden"></div>
+    </header>
+
+    <main class="flex-1 max-w-5xl w-full mx-auto p-4 space-y-4">
+        
+        <div id="login-panel" class="bg-white p-6 rounded-xl shadow-md text-center max-w-md mx-auto mt-6">
+            <h2 class="text-xl font-bold text-gray-800 mb-2">Bejelentkezés a túrára</h2>
+            <p class="text-gray-600 text-sm mb-5">Add meg a neved a pecsételés megkezdéséhez!</p>
+            
+            <form id="login-form" onsubmit="login(event)" class="space-y-3">
+                <input type="text" id="username-input" placeholder="Teljes neved" 
+                       autocorrect="off" autocapitalize="words" autocomplete="name"
+                       class="border-2 border-gray-200 p-3 rounded-xl w-full text-base focus:border-emerald-500 transition-all">
+                <button type="submit" 
+                        class="w-full bg-emerald-500 active:bg-emerald-700 text-white py-3 px-4 rounded-xl font-semibold shadow-md transition-all cursor-pointer text-center block touch-manipulation">
+                    Belépés 🚀
+                </button>
+            </form>
+            <p id="error-display" class="text-red-500 text-xs mt-3 hidden font-semibold"></p>
+        </div>
+
+        <div id="main-content" class="hidden space-y-4">
+            
+            <div id="admin-panel" class="bg-amber-50 border-l-4 border-amber-500 p-4 rounded-xl shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                <div>
+                    <h3 class="font-bold text-amber-800 text-sm sm:text-base">Szerkesztő Üzemmód</h3>
+                    <p class="text-xs sm:text-sm text-amber-700">Kattints a térképre a pecsételőpontok lerakásához!</p>
+                </div>
+                <button onclick="lockPoints()" class="w-full sm:w-auto bg-amber-600 active:bg-amber-800 text-white px-4 py-2.5 rounded-lg text-xs font-bold shadow transition cursor-pointer touch-manipulation">
+                    🔒 Pontok lezárása
+                </button>
+            </div>
+
+            <div class="bg-white p-2 rounded-xl shadow-md">
+                <div id="map"></div>
+            </div>
+
+            <div id="stamp-panel" class="hidden bg-white p-6 rounded-xl shadow-md border-2 border-emerald-500">
+                <h3 id="stamp-title" class="text-lg font-bold text-gray-800 mb-2">Pecsételőhely</h3>
+                <p class="text-sm text-gray-500 mb-4">Igazold a látogatásod egy fotóval!</p>
+                
+                <div class="space-y-4">
+                    <input type="file" id="photo-input" accept="image/*" capture="environment" class="block w-full text-sm text-gray-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100">
+                    
+                    <div id="photo-preview" class="hidden mt-2">
+                        <p class="text-xs font-semibold text-gray-400 mb-1">Elkészült fotó:</p>
+                        <img id="preview-img" src="" class="max-h-48 rounded-lg shadow-md mx-auto">
+                    </div>
+
+                    <button onclick="submitStamp()" class="w-full bg-emerald-500 active:bg-emerald-700 text-white font-bold py-3 px-4 rounded-xl transition cursor-pointer touch-manipulation">
+                        Pecsételés Mentése 📸
+                    </button>
+                </div>
+            </div>
+            
+            <div class="bg-white p-5 rounded-xl shadow-md">
+                <h3 class="font-semibold text-sm text-gray-700 mb-2">Saját haladásod:</h3>
+                <div class="w-full bg-gray-200 rounded-full h-4">
+                    <div id="progress-bar" class="bg-emerald-500 h-4 rounded-full transition-all" style="width: 0%"></div>
+                </div>
+                <p id="progress-text" class="text-xs text-gray-500 mt-1.5 font-medium">0 / 0 pont teljesítve</p>
+                <button onclick="logout()" class="mt-4 text-xs text-red-500 font-semibold underline cursor-pointer block touch-manipulation">Kijelentkezés / Másik név</button>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        const baseCoords = [48.132101, 21.403986]; // Rajt / Cél bázis
+        let map;
+        let user = "";
+        let isLocked = false;
+        let checkpoints = [];
+        let userStamps = {};
+        let activeCheckpointId = null;
+
+        // A beküldött UTBT_track_20260529.gpx fájl ÖSSZES pontos koordinátája beépítve:
+        const gpxTrackPoints = [
+            [48.132101, 21.403986], [48.132088, 21.404020], [48.132038, 21.404195], [48.131981, 21.404267],
+            [48.131971, 21.404289], [48.131956, 21.404345], [48.131979, 21.404449], [48.131980, 21.404475],
+            [48.131986, 21.404503], [48.132040, 21.404576], [48.132065, 21.404597], [48.132107, 21.404654],
+            [48.132130, 21.404691], [48.132185, 21.404780], [48.132217, 21.404829], [48.132249, 21.404879],
+            [48.132279, 21.404920], [48.132345, 21.404981], [48.132447, 21.405033], [48.132476, 21.405010],
+            [48.132499, 21.404978], [48.132533, 21.404900], [48.132568, 21.404826], [48.132627, 21.404725],
+            [48.132668, 21.404654], [48.132710, 21.404572], [48.132766, 21.404423], [48.132845, 21.404212],
+            [48.132952, 21.403878], [48.132970, 21.403824], [48.133008, 21.403714], [48.133110, 21.403502],
+            [48.133205, 21.403356], [48.133279, 21.403271], [48.133316, 21.403231], [48.133389, 21.403159],
+            [48.133424, 21.403129], [48.133462, 21.403097], [48.133596, 21.403008], [48.133840, 21.402889],
+            [48.133889, 21.402867], [48.134038, 21.402803], [48.134186, 21.402722], [48.134378, 21.402635],
+            [48.134565, 21.402555], [48.134756, 21.402477], [48.134992, 21.402372], [48.135087, 21.402339],
+            [48.135223, 21.402274], [48.135497, 21.402160], [48.135542, 21.402133], [48.135804, 21.401963],
+            [48.135900, 21.401914], [48.135993, 21.401860], [48.136234, 21.401727], [48.132401, 21.403246]
+        ];
+
+        window.onload = function() {
+            try {
+                loadStorage();
+            } catch(e) {
+                console.log("Storage betöltési hiba - valószínűleg file:// módban fut", e);
+            }
+            initMap();
+            checkLogin();
+        };
+
+        function initMap() {
+            map = L.map('map', { tap: false }).setView(baseCoords, 14);
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap'
+            }).addTo(map);
+
+            // Útvonal felrajzolása
+            const trackLine = L.polyline(gpxTrackPoints, {
+                color: '#1e40af',
+                weight: 5,
+                opacity: 0.85,
+                lineJoin: 'round'
+            }).addTo(map);
+
+            map.fitBounds(trackLine.getBounds());
+
+            // Bázis marker
+            const baseIcon = L.divIcon({
+                className: 'custom-div-icon',
+                html: "<div style='background-color:#ef4444; width:16px; height:16px; border-radius:50%; border:2px solid white; box-shadow: 0px 2px 5px rgba(0,0,0,0.4)'></div>",
+                iconSize: [16, 16],
+                iconAnchor: [8, 8]
+            });
+            L.marker(baseCoords, {icon: baseIcon}).addTo(map).bindPopup("<b>🏠 BÁZIS (Rajt / Cél)</b>");
+
+            renderCheckpoints();
+
+            map.on('click', function(e) {
+                if (isLocked) return;
+                
+                const id = Date.now();
+                const newPoint = {
+                    id: id,
+                    lat: e.latlng.lat,
+                    lng: e.latlng.lng,
+                    name: `Pecsételőhely #${checkpoints.length + 1}`
+                };
+                
+                checkpoints.push(newPoint);
+                saveStorage();
+                renderCheckpoints();
+            });
+        }
+
+        function renderCheckpoints() {
+            if (!map) return;
+
+            map.eachLayer((layer) => {
+                if (layer instanceof L.Marker && layer.getLatLng().lat !== baseCoords[0]) {
+                    map.removeLayer(layer);
+                }
+            });
+
+            checkpoints.forEach((cp) => {
+                const isVisited = userStamps[cp.id];
+                const color = isVisited ? '#10b981' : '#3b82f6'; 
+
+                const icon = L.divIcon({
+                    className: 'custom-div-icon',
+                    html: `<div style='background-color:${color}; width:24px; height:24px; border-radius:50%; border:3px solid white; box-shadow: 0 2px 5px rgba(0,0,0,0.4); text-align:center; color:white; font-size:12px; font-weight:bold; line-height:18px;'>P</div>`,
+                    iconSize: [24, 24],
+                    iconAnchor: [12, 12]
+                });
+
+                const marker = L.marker([cp.lat, cp.lng], {icon: icon}).addTo(map);
+                
+                marker.on('click', () => {
+                    if (!isLocked) {
+                        marker.bindPopup(`<b>${cp.name}</b><br><button onclick="deletePoint(${cp.id})" class="text-red-500 text-xs font-bold underline py-1 block cursor-pointer">Törlés</button>`).openPopup();
+                    } else {
+                        openStampPanel(cp);
+                    }
+                });
+            });
+
+            updateProgress();
+        }
+
+        function deletePoint(id) {
+            checkpoints = checkpoints.filter(cp => cp.id !== id);
+            saveStorage();
+            renderCheckpoints();
+            map.closePopup();
+        }
+
+        function openStampPanel(cp) {
+            activeCheckpointId = cp.id;
+            document.getElementById('stamp-panel').classList.remove('hidden');
+            document.getElementById('stamp-title').innerText = cp.name;
+            
+            if (userStamps[cp.id]) {
+                document.getElementById('photo-preview').classList.remove('hidden');
+                document.getElementById('preview-img').src = userStamps[cp.id];
+            } else {
+                document.getElementById('photo-preview').classList.add('hidden');
+                document.getElementById('preview-img').src = "";
+                document.getElementById('photo-input').value = "";
+            }
+            
+            document.getElementById('stamp-panel').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        function submitStamp() {
+            const fileInput = document.getElementById('photo-input');
+            
+            if (fileInput.files && fileInput.files[0]) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    userStamps[activeCheckpointId] = e.target.result;
+                    saveStorage();
+                    renderCheckpoints();
+                    document.getElementById('stamp-panel').classList.add('hidden');
+                    alert("Sikeres pecsételés! 🎉");
+                };
+                reader.readAsDataURL(fileInput.files[0]);
+            } else if (userStamps[activeCheckpointId]) {
+                document.getElementById('stamp-panel').classList.add('hidden');
+            } else {
+                alert("Kérlek, készíts vagy válassz ki egy fotót az igazoláshoz!");
+            }
+        }
+
+        function lockPoints() {
+            if (checkpoints.length === 0) {
+                alert("Kérlek, jelölj ki legalább egy pecsételőhelyet!");
+                return;
+            }
+            if (confirm("Biztosan véglegesíted a pontokat?")) {
+                isLocked = true;
+                document.getElementById('admin-panel').classList.add('hidden');
+                saveStorage();
+                renderCheckpoints();
+            }
+        }
+
+        function updateProgress() {
+            if (checkpoints.length === 0) {
+                document.getElementById('progress-bar').style.width = `0%`;
+                document.getElementById('progress-text').innerText = `0 / 0 pecsételőhely teljesítve`;
+                return;
+            }
+            const total = checkpoints.length;
+            const completed = Object.keys(userStamps).length;
+            const percentage = (completed / total) * 100;
+
+            document.getElementById('progress-bar').style.width = `${percentage}%`;
+            document.getElementById('progress-text').innerText = `${completed} / ${total} pecsételőhely teljesítve`;
+        }
+
+        function login(event) {
+            if (event) event.preventDefault();
+            
+            const nameInput = document.getElementById('username-input');
+            const name = nameInput.value.trim();
+            const errorDisplay = document.getElementById('error-display');
+            
+            if (name) {
+                try {
+                    user = name;
+                    localStorage.setItem('tokaj_user', user);
+                    
+                    const savedStamps = localStorage.getItem(`tokaj_stamps_${user}`);
+                    userStamps = savedStamps ? JSON.parse(savedStamps) : {};
+                    
+                    nameInput.blur(); 
+                    errorDisplay.classList.add('hidden');
+                    checkLogin();
+                    renderCheckpoints();
+                } catch (err) {
+                    errorDisplay.innerText = "Hiba: A mobilod blokkolja a tárhelyet. Kérlek nyisd meg rendes weboldalként (pl. CodePen vagy GitHub Pages), ne helyi fájlként!";
+                    errorDisplay.classList.remove('hidden');
+                }
+            } else {
+                alert("Kérlek, írj be egy nevet!");
+            }
+        }
+
+        function logout() {
+            user = "";
+            userStamps = {};
+            try { localStorage.removeItem('tokaj_user'); } catch(e){}
+            document.getElementById('username-input').value = "";
+            checkLogin();
+            renderCheckpoints();
+        }
+
+        function checkLogin() {
+            const userStatus = document.getElementById('user-status');
+            if (user && user !== "") {
+                document.getElementById('login-panel').classList.add('hidden');
+                document.getElementById('main-content').classList.remove('hidden');
+                userStatus.innerText = `👤 ${user}`;
+                userStatus.classList.remove('hidden');
+                if (isLocked) {
+                    document.getElementById('admin-panel').classList.add('hidden');
+                } else {
+                    document.getElementById('admin-panel').classList.remove('hidden');
+                }
+            } else {
+                document.getElementById('login-panel').classList.remove('hidden');
+                document.getElementById('main-content').classList.add('hidden');
+                userStatus.classList.add('hidden');
+            }
+            
+            setTimeout(() => { if(map) map.invalidateSize(); }, 200);
+        }
+
+        function saveStorage() {
+            try {
+                localStorage.setItem('tokaj_checkpoints', JSON.stringify(checkpoints));
+                localStorage.setItem('tokaj_isLocked', JSON.stringify(isLocked));
+                if (user && user !== "") {
+                    localStorage.setItem('tokaj_user', user);
+                    localStorage.setItem(`tokaj_stamps_${user}`, JSON.stringify(userStamps));
+                }
+            } catch(e) {}
+        }
+
+        function loadStorage() {
+            try {
+                const savedPoints = localStorage.getItem('tokaj_checkpoints');
+                const savedLock = localStorage.getItem('tokaj_isLocked');
+                const savedUser = localStorage.getItem('tokaj_user');
+
+                if (savedPoints) checkpoints = JSON.parse(savedPoints);
+                if (savedLock) isLocked = JSON.parse(savedLock);
+                if (savedUser) {
+                    user = savedUser;
+                    const savedStamps = localStorage.getItem(`tokaj_stamps_${user}`);
+                    if (savedStamps) userStamps = JSON.parse(savedStamps);
+                }
+            } catch(e){}
+        }
+    </script>
+</body>
+</html>
